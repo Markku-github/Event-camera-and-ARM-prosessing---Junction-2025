@@ -1,0 +1,3 @@
+python pc/video_creator.py COM9 data/fan/fan_varying_rpm.dat fan_varying_rpm_short.mp4 --max-batches 150
+
+.\scripts\process_all_datasets.ps1 -MaxBatches 150
