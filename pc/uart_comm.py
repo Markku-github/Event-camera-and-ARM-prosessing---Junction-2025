@@ -94,8 +94,8 @@ class STM32Communicator:
             return False
         
         try:
-            # Sync marker
-            sync = b'EVNT'
+            # Sync marker (little-endian 32-bit: 0x544E5645 = 'EVNT')
+            sync = struct.pack('<I', 0x544E5645)
             self.ser.write(sync)
             
             # Event count
@@ -142,11 +142,16 @@ class STM32Communicator:
             return None
         
         try:
-            # Wait for sync marker
-            sync = self.ser.read(4)
-            if sync != b'FEAT':
-                # Try to resync
-                print(f"Warning: Invalid sync marker: {sync}")
+            # Wait for sync marker (little-endian 0x54414546 = 'FEAT')
+            sync_bytes = self.ser.read(4)
+            if len(sync_bytes) != 4:
+                print(f"Warning: Invalid sync marker: {sync_bytes}")
+                self.stats['errors'] += 1
+                return None
+            
+            sync_val = struct.unpack('<I', sync_bytes)[0]
+            if sync_val != 0x54414546:
+                print(f"Warning: Invalid sync value: 0x{sync_val:08X} (expected 0x54414546)")
                 self.stats['errors'] += 1
                 return None
             
@@ -185,6 +190,8 @@ class STM32Communicator:
             FeatureData or None
         """
         if self.send_batch(batch):
+            # Give STM32 time to process (especially important for slow polling loops)
+            time.sleep(0.05)  # 50ms should be enough for small batches
             return self.receive_features()
         return None
     

@@ -167,6 +167,41 @@ class EventLoader:
         return (self.current_index / len(self.all_events['x'])) * 100
 
 
+def load_events(dat_file):
+    """
+    Load all events from a .dat file.
+    
+    Args:
+        dat_file: Path to .dat file
+        
+    Returns:
+        Structured numpy array with fields: x, y, t, p
+    """
+    from evio.core.recording import open_dat
+    
+    # Open recording directly
+    rec = open_dat(dat_file, width=1280, height=720)
+    
+    # Decode events from packed words
+    from evio.core.decode import decode_cd_compact
+    x, y, t, p = decode_cd_compact(rec.event_words, rec.order)
+    
+    # Create structured array
+    events = np.zeros(len(x), dtype=[
+        ('x', np.uint16),
+        ('y', np.uint16),
+        ('t', np.uint32),
+        ('p', np.int8)
+    ])
+    
+    events['x'] = x
+    events['y'] = y
+    events['t'] = t
+    events['p'] = p
+    
+    return events
+
+
 if __name__ == "__main__":
     # Test the event loader
     import sys

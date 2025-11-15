@@ -45,3 +45,15 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Data files (event camera datasets)
+data/**/*.dat
+data/**/*.raw
+data/**/*.txt
+data/**/*.mp4
+data/**/*.avi
+
+# Video output
+video_output/
+*.mp4
+*.avi
