@@ -21,12 +21,29 @@ from pathlib import Path
 from event_loader import EventLoader
 from uart_comm import STM32Communicator
 
+# Import RPM analyzer
+sys.path.insert(0, str(Path(__file__).parent.parent / 'scripts'))
+from rpm_analyzer import RPMAnalyzer
+
 class VideoCreator:
-    def __init__(self, width=1280, height=720, fps=30):
+    def __init__(self, width=1280, height=720, fps=30, num_blades=3):
         self.width = width
         self.height = height
         self.fps = fps
         self.fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        
+        # Initialize RPM analyzer
+        self.rpm_analyzer = RPMAnalyzer(
+            num_blades=num_blades,
+            window_size=200,  # Keep more history
+            update_interval=1   # Update RPM every window
+        )
+        
+        # Time-window aggregation for RPM (to capture blade rotations)
+        self.time_window_ms = 10.0  # 10ms windows to capture blade movement
+        self.current_window_start = None
+        self.current_window_polarity_sum = 0
+        self.current_window_count = 0
         
     def create_frame(self, events, features, frame_num):
         """Create a single video frame from events and STM32 features"""
@@ -35,24 +52,23 @@ class VideoCreator:
         
         # 1. Draw event density heatmap
         if events is not None and len(events) > 0:
-            # Create heatmap
-            heatmap = np.zeros((self.height, self.width), dtype=np.float32)
+            # Create heatmap with maximum brightness for drone videos
             for event in events:
                 x, y = int(event['x']), int(event['y'])
                 if 0 <= x < self.width and 0 <= y < self.height:
-                    # Positive events = red, negative = blue
+                    # Positive events = red, negative = blue (max brightness)
                     if event['p'] > 0:
-                        frame[y, x, 2] = min(255, frame[y, x, 2] + 50)  # Red channel
+                        frame[y, x, 2] = 255  # Red channel at max
                     else:
-                        frame[y, x, 0] = min(255, frame[y, x, 0] + 50)  # Blue channel
+                        frame[y, x, 0] = 255  # Blue channel at max
         
         # 2. Draw centroid from STM32
         if features is not None:
             cx, cy = int(features.centroid_x), int(features.centroid_y)
             if 0 <= cx < self.width and 0 <= cy < self.height:
                 # Draw large green circle for centroid
-                cv2.circle(frame, (cx, cy), 15, (0, 255, 0), 3)
-                cv2.circle(frame, (cx, cy), 5, (0, 255, 0), -1)
+                cv2.circle(frame, (cx, cy), 20, (0, 255, 0), 4)  # Outer ring
+                cv2.circle(frame, (cx, cy), 8, (0, 255, 0), -1)  # Center dot
         
         # 3. Draw motion vector from STM32
         if features is not None and (features.motion_x != 0 or features.motion_y != 0):
@@ -73,17 +89,30 @@ class VideoCreator:
             # Polarity counts
             pos = features.pos_count
             neg = features.neg_count
+            
+            # Get RPM if available
+            rpm_data = self.rpm_analyzer.get_rpm()
+            if rpm_data:
+                rpm_text = f"RPM: {rpm_data['rpm']:.0f}"
+                confidence_text = f"Conf: {rpm_data['confidence']:.2f}"
+            else:
+                rpm_text = "RPM: ---"
+                confidence_text = ""
+            
             info_text = [
                 f"Frame: {frame_num}",
                 f"Pos Events: {pos}",
                 f"Neg Events: {neg}",
                 f"Centroid: ({int(features.centroid_x)}, {int(features.centroid_y)})",
-                f"Motion: ({features.motion_x:.1f}, {features.motion_y:.1f})"
+                f"Motion: ({features.motion_x:.1f}, {features.motion_y:.1f})",
+                rpm_text,
+                confidence_text
             ]
             
             # Draw black background for text
-            cv2.rectangle(frame, (10, 10), (300, 150), (0, 0, 0), -1)
-            cv2.rectangle(frame, (10, 10), (300, 150), (0, 255, 0), 2)
+            box_height = 30 + len(info_text) * 25
+            cv2.rectangle(frame, (10, 10), (400, box_height), (0, 0, 0), -1)
+            cv2.rectangle(frame, (10, 10), (400, box_height), (0, 255, 0), 2)
             
             # Draw text
             y_offset = 30
@@ -163,6 +192,36 @@ class VideoCreator:
                     print(f"Frame {frame_idx+1}: STM32 not responding, skipping...")
                     break
                 
+                # Aggregate batches into time windows for RPM analysis
+                if features is not None and event_batch.count > 0:
+                    # Get timestamp in milliseconds
+                    last_timestamp_us = event_batch.timestamps[event_batch.count - 1]
+                    timestamp_ms = last_timestamp_us / 1000.0
+                    
+                    # Initialize window on first batch
+                    if self.current_window_start is None:
+                        self.current_window_start = timestamp_ms
+                        self.current_window_polarity_sum = 0
+                        self.current_window_count = 0
+                    
+                    # Check if we need to start a new window
+                    if timestamp_ms >= self.current_window_start + self.time_window_ms:
+                        # Send aggregated window data to RPM analyzer
+                        if self.current_window_count > 0:
+                            avg_polarity = self.current_window_polarity_sum / self.current_window_count
+                            window_center_us = (self.current_window_start + self.time_window_ms / 2) * 1000.0  # Convert ms to microseconds
+                            print(f"[WINDOW] Closing window: {self.current_window_count} batches, avg_polarity={avg_polarity:.1f}, time={window_center_us/1e6:.3f}s")
+                            self.rpm_analyzer.update(avg_polarity, window_center_us)
+                        
+                        # Start new window
+                        self.current_window_start = timestamp_ms
+                        self.current_window_polarity_sum = 0
+                        self.current_window_count = 0
+                    
+                    # Add current batch to window
+                    self.current_window_polarity_sum += features.pos_count
+                    self.current_window_count += 1
+                
                 # Small delay to prevent overwhelming STM32 UART buffer
                 time.sleep(0.002)  # 2ms delay between batches
                 
@@ -232,6 +291,7 @@ def main():
         print("  --batch-size N    Events per batch (default: 20)")
         print("  --max-batches N   Maximum batches to process (default: 300 = 10 sec)")
         print("  --fps N           Video framerate (default: 30)")
+        print("  --blades N        Number of blades for RPM calculation (default: 3)")
         sys.exit(1)
     
     port = sys.argv[1]
@@ -242,6 +302,7 @@ def main():
     batch_size = 20
     max_batches = 300
     fps = 30
+    num_blades = 3  # Fan with 3 blades
     
     for i in range(4, len(sys.argv), 2):
         if sys.argv[i] == '--batch-size' and i+1 < len(sys.argv):
@@ -250,6 +311,8 @@ def main():
             max_batches = int(sys.argv[i+1])
         elif sys.argv[i] == '--fps' and i+1 < len(sys.argv):
             fps = int(sys.argv[i+1])
+        elif sys.argv[i] == '--blades' and i+1 < len(sys.argv):
+            num_blades = int(sys.argv[i+1])
     
     # Check if event file exists
     if not Path(event_file).exists():
@@ -257,7 +320,7 @@ def main():
         sys.exit(1)
     
     # Create video with event camera resolution
-    creator = VideoCreator(width=1280, height=720, fps=fps)
+    creator = VideoCreator(width=1280, height=720, fps=fps, num_blades=num_blades)
     success = creator.create_video(port, event_file, output_file, 
                                    batch_size=batch_size, 
                                    max_batches=max_batches)

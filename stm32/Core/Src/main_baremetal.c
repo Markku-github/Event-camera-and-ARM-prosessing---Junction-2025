@@ -50,38 +50,11 @@ int main(void) {
     /* Initialize DWT for cycle counting */
     Benchmark_Init();
     
-    /* Send raw test pattern first to verify UART hardware */
-    for (int i = 0; i < 10; i++) {
-        while (!(USART3->ISR & USART_ISR_TXE));
-        USART3->TDR = 'A' + i;
-    }
-    uart_puts("\r\n\r\nSTM32 ALIVE!\r\n");
-    
     /* Initialize UART handler */
     UART_Handler_Init((void*)USART3);
     
-    /* Print startup banner */
-    printf("\r\n");
-    printf("========================================\r\n");
-    printf("  Event Camera + ARM Assembly Demo\r\n");
-    printf("  STM32 Nucleo F767ZI (Bare-Metal)\r\n");
-    printf("  CPU: 216 MHz\r\n");
-    printf("========================================\r\n");
-    printf("\r\n");
-    
-    /* Run benchmark comparison */
-    printf("Running performance benchmark...\r\n");
-    run_benchmark();
-    printf("\r\n");
-    
-    /* Start receiving event batches */
-    printf("Ready to receive event batches from PC\r\n");
-    printf("Waiting for data...\r\n");
-    
     /* Main loop - simple blocking protocol */
     uint32_t byte_counter = 0;
-    
-    printf("Entering main loop...\r\n");
     
     while (1) {
         /* Check for sync marker (blocking when found) */
